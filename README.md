@@ -13,7 +13,12 @@
 - [🔍 3. Causa](#s3)
 - [🧪 4. Teste opcional para isolar o problema](#s4)
 - [🛠️ 5. Solução: limitar o tamanho do I/O no Proxmox](#s5)
-  - 5.1 Aplicar na hora · 5.2 Tornar persistente · 5.3 Plugin do TrueNAS · 5.4 Resultado do teste · 5.5 Qual valor usar · 5.6 Desempenho
+  - [⚡ 5.1 Aplicar na hora](#s5-1)
+  - [💾 5.2 Tornar persistente](#s5-2)
+  - [🔌 5.3 Plugin do TrueNAS](#s5-3)
+  - [✅ 5.4 Resultado do teste](#s5-4)
+  - [🎯 5.5 Qual valor usar](#s5-5)
+  - [📈 5.6 Desempenho](#s5-6)
 - [⚠️ 6. Cuidados](#s6)
 - [🩹 7. Existe correção definitiva?](#s7)
 - [🏭 8. Observação sobre o uso em produção](#s8)
@@ -159,6 +164,8 @@ Se os blocos de 64k passam e os de 4M geram erro de I/O no `dmesg`, é este prob
 
 O tamanho do comando é decidido pelo **iniciador**, então é lá que ele precisa ser limitado.
 
+<a id="s5-1"></a>
+
 ### ⚡ 5.1. Aplicar na hora (não persiste após reboot)
 
 ```bash
@@ -171,6 +178,8 @@ O `grep` deve mostrar `1024` em **todas** as linhas, inclusive nos dispositivos 
 Se o erro persistir, reduza para `512`. Se o `echo` retornar `Invalid argument`, o valor está acima de `max_hw_sectors_kb`; use um valor menor ou igual.
 
 > ⚠️ **Atenção:** o `echo` **não é global**. Ele vale apenas para os dispositivos NVMe que existem naquele momento. Um novo subsistema, um novo namespace, uma reconexão ou um reboot criam dispositivos novos com o valor padrão (32768 KB), e o problema volta. Para valer para tudo, use o script e a regra do udev da seção 5.2.
+
+<a id="s5-2"></a>
 
 ### 💾 5.2. Tornar persistente (script + regra do udev)
 
@@ -215,6 +224,8 @@ grep . /sys/block/nvme*/queue/max_sectors_kb
 
 **Todas** as linhas devem mostrar `1024`, inclusive as `nvmeXcYnZ`.
 
+<a id="s5-3"></a>
+
 ### 🔌 5.3. Se você usa o plugin do TrueNAS para Proxmox
 
 O plugin tem uma opção equivalente na definição do storage:
@@ -222,6 +233,8 @@ O plugin tem uma opção equivalente na definição do storage:
 ```
 tn_nvme_max_io_kb 1024
 ```
+
+<a id="s5-4"></a>
 
 ### ✅ 5.4. Resultado do teste
 
@@ -243,6 +256,8 @@ Resumo do que foi comprovado:
 
 Ainda não testado: storages de outros fabricantes, TrueNAS CORE e clusters com vários nós Proxmox.
 
+<a id="s5-5"></a>
+
 ### 🎯 5.5. Qual valor usar?
 
 O MDTS é anunciado pelo **alvo** (kernel do TrueNAS) e hoje não há opção para alterá-lo no TrueNAS. O que você controla é o `max_sectors_kb` no Proxmox, que faz o papel de teto.
@@ -253,6 +268,8 @@ O MDTS é anunciado pelo **alvo** (kernel do TrueNAS) e hoje não há opção pa
 - **Desempenho:** a perda é pequena. Requisições maiores que 1 MiB trazem ganho marginal, e 1 MiB já satura links de 10/25 GbE. Reduza para 512 só se o erro voltar.
 
 Para descobrir o limite do seu ambiente, em um volume de teste vazio, rode `dd ... bs=2M oflag=direct` (e `bs=4M`) com `max_sectors_kb` em 2048 e 4096, e observe `sudo dmesg -T | grep nvmet` no TrueNAS. Se não aparecer `failed to map data`, aquele valor passou. Mesmo assim, em produção prefira 1024.
+
+<a id="s5-6"></a>
 
 ### 📈 5.6. Desempenho: o gargalo é a rede, não o NVMe
 
