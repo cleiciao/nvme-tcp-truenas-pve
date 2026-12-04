@@ -1,12 +1,29 @@
 # NVMe/TCP no TrueNAS com Proxmox: como resolver o erro `failed to map data` (MDTS = 0)
 
-> **Resumo:** ao usar um subsistema NVMe over TCP do TrueNAS como storage do Proxmox, a criação de containers (LXC) e a instalação de VMs por ISO falham com erros de I/O, enquanto o mesmo uso em iSCSI funciona. A causa é o driver `nvmet-tcp` do kernel Linux (usado pelo TrueNAS), que anuncia "sem limite" de tamanho de transferência (MDTS = 0) e depois rejeita comandos grandes. A contenção é limitar o tamanho máximo do I/O no lado do Proxmox (`max_sectors_kb`), **em todos os dispositivos NVMe, inclusive os de caminho do multipath**, e de forma persistente. Com isso, a criação de CT e a instalação de VM por ISO funcionaram, inclusive depois de vários reinícios do host.
+> 💡 **Resumo:** ao usar um subsistema NVMe over TCP do TrueNAS como storage do Proxmox, a criação de containers (LXC) e a instalação de VMs por ISO falham com erros de I/O, enquanto o mesmo uso em iSCSI funciona. A causa é o driver `nvmet-tcp` do kernel Linux (usado pelo TrueNAS), que anuncia "sem limite" de tamanho de transferência (MDTS = 0) e depois rejeita comandos grandes. A contenção é limitar o tamanho máximo do I/O no lado do Proxmox (`max_sectors_kb`), **em todos os dispositivos NVMe, inclusive os de caminho do multipath**, e de forma persistente. Com isso, a criação de CT e a instalação de VM por ISO funcionaram, inclusive depois de vários reinícios do host.
 
-Data do teste: 03/12/2026 · Última atualização: 03/12/2026 (persistência validada)
+📅 Data do teste: 03/12/2026 · Última atualização: 04/12/2026 (persistência validada)
 
 ---
 
-## 1. Ambiente
+## 📑 Índice
+
+- [🖥️ 1. Ambiente](#s1)
+- [🚨 2. Sintoma](#s2)
+- [🔍 3. Causa](#s3)
+- [🧪 4. Teste opcional para isolar o problema](#s4)
+- [🛠️ 5. Solução: limitar o tamanho do I/O no Proxmox](#s5)
+  - 5.1 Aplicar na hora · 5.2 Tornar persistente · 5.3 Plugin do TrueNAS · 5.4 Resultado do teste · 5.5 Qual valor usar · 5.6 Desempenho
+- [⚠️ 6. Cuidados](#s6)
+- [🩹 7. Existe correção definitiva?](#s7)
+- [🏭 8. Observação sobre o uso em produção](#s8)
+- [📚 9. Referências](#s9)
+
+---
+
+<a id="s1"></a>
+
+## 🖥️ 1. Ambiente
 
 | Item | Valor |
 |---|---|
@@ -17,9 +34,11 @@ Data do teste: 03/12/2026 · Última atualização: 03/12/2026 (persistência va
 
 ---
 
-## 2. Sintoma
+<a id="s2"></a>
 
-### No Proxmox
+## 🚨 2. Sintoma
+
+### 🟠 No Proxmox
 
 Ao criar um container (LXC) sobre o volume NVMe/TCP, a tarefa termina com erro:
 
@@ -29,7 +48,7 @@ TASK ERROR: unable to create CT 101 - command 'tar xpf - --zstd --totals --one-f
 
 O `exit code 2` do `tar` é um erro fatal genérico, então ele sozinho não aponta a causa. A pista está no log do kernel dos dois lados.
 
-### Instalação de VM por ISO
+### 💿 Instalação de VM por ISO
 
 O mesmo storage também impediu a instalação de uma VM a partir de um ISO: durante a instalação o sistema apresentou **erro de kernel** e a instalação **não avançou**. O disco da VM estava no volume NVMe/TCP, e o iSCSI no mesmo ambiente não apresentou o problema.
 
@@ -47,9 +66,9 @@ A instalação de um pacote de kernel grava muitos arquivos grandes de uma vez (
 - Dentro do instalador, abra um terminal (em muitos instaladores, `Ctrl+Alt+F2`) e rode `dmesg | tail -50` para ver as mensagens do kernel sobre o disco.
 - No host Proxmox e no TrueNAS, rode `dmesg -T | grep -iE 'nvme|i/o error'` (no TrueNAS, com `sudo`) logo depois da falha, para guardar as mensagens do kernel dos dois lados.
 
-> **Resultado:** esse erro de instalação apareceu num subsistema/namespace NVMe **novo**, criado depois de o limite de I/O ter sido aplicado com `echo` em outro dispositivo. O `echo` vale só para os dispositivos que existem na hora, e um dispositivo novo nasce com o valor padrão (32768 KB). Depois de limitar o I/O em todos os dispositivos NVMe, **inclusive os de caminho do multipath** (`nvmeXcYnZ`, veja a seção 6), a instalação por ISO concluiu normalmente.
+> ✅ **Resultado:** esse erro de instalação apareceu num subsistema/namespace NVMe **novo**, criado depois de o limite de I/O ter sido aplicado com `echo` em outro dispositivo. O `echo` vale só para os dispositivos que existem na hora, e um dispositivo novo nasce com o valor padrão (32768 KB). Depois de limitar o I/O em todos os dispositivos NVMe, **inclusive os de caminho do multipath** (`nvmeXcYnZ`, veja a seção 6), a instalação por ISO concluiu normalmente.
 
-### No TrueNAS
+### 🔵 No TrueNAS
 
 ```bash
 sudo dmesg -T | grep -iE 'nvmet|nvme' | tail -40
@@ -65,7 +84,9 @@ Essas mensagens se repetem a cada tentativa de escrita grande.
 
 ---
 
-## 3. Causa
+<a id="s3"></a>
+
+## 🔍 3. Causa
 
 O alvo NVMe/TCP do Linux, usado pelo TrueNAS, **não define um limite de transferência**:
 
@@ -76,9 +97,9 @@ O alvo NVMe/TCP do Linux, usado pelo TrueNAS, **não define um limite de transfe
 
 O iSCSI não é afetado, porque usa outro caminho no kernel.
 
-> Não é um problema do Proxmox, da rede nem do disco. É uma limitação do lado do alvo (kernel do TrueNAS).
+> 📌 Não é um problema do Proxmox, da rede nem do disco. É uma limitação do lado do alvo (kernel do TrueNAS).
 
-### Isso é só do TrueNAS?
+### ❓ Isso é só do TrueNAS?
 
 **Não.** O defeito está no `nvmet-tcp`, o alvo NVMe/TCP em software do **kernel Linux**. Na lista do kernel (linux-nvme), um patch descreve a origem: diferente de outros transportes de fabric, o alvo TCP não define um MDTS padrão, e o valor na configuração fica em 0 (sem limite). Qualquer produto ou servidor que exporte NVMe/TCP com esse driver tem o mesmo comportamento, inclusive um Debian, Ubuntu ou RHEL comum exportando com `nvmetcli`. O TrueNAS é apenas o caso mais visível, e usa o driver do kernel sem modificações.
 
@@ -93,7 +114,7 @@ nvme id-ctrl /dev/nvme0 | grep -i mdts
 
 **TrueNAS CORE (FreeBSD) x TrueNAS baseado em Linux:** só a versão baseada em Linux tem NVMe-oF. A documentação do TrueNAS diz que o NVMe/TCP usa o driver NVMe over TCP do kernel Linux, e o NVMe-oF chegou na versão 25.10. Não encontrei NVMe-oF no TrueNAS CORE. O FreeBSD tem implementação própria de NVMe-oF (o módulo `nvmf_tcp` apareceu no FreeBSD 15.0), com código diferente do Linux; não encontrei relato desse problema nela, mas também não verifiquei o MDTS que o alvo do FreeBSD anuncia.
 
-### Como confirmar o MDTS = 0
+### 🔎 Como confirmar o MDTS = 0
 
 No Proxmox:
 
@@ -114,7 +135,9 @@ cat /sys/block/nvme0n1/queue/max_hw_sectors_kb
 
 ---
 
-## 4. Teste opcional para isolar o problema (sem risco)
+<a id="s4"></a>
+
+## 🧪 4. Teste opcional para isolar o problema (sem risco)
 
 Use um volume lógico de teste **vazio**, nunca um disco em uso:
 
@@ -130,11 +153,13 @@ Se os blocos de 64k passam e os de 4M geram erro de I/O no `dmesg`, é este prob
 
 ---
 
-## 5. Solução (contenção): limitar o tamanho do I/O no Proxmox
+<a id="s5"></a>
+
+## 🛠️ 5. Solução (contenção): limitar o tamanho do I/O no Proxmox
 
 O tamanho do comando é decidido pelo **iniciador**, então é lá que ele precisa ser limitado.
 
-### 5.1. Aplicar na hora (não persiste após reboot)
+### ⚡ 5.1. Aplicar na hora (não persiste após reboot)
 
 ```bash
 for f in /sys/block/nvme*/queue/max_sectors_kb; do echo 1024 > "$f"; done
@@ -145,11 +170,11 @@ O `grep` deve mostrar `1024` em **todas** as linhas, inclusive nos dispositivos 
 
 Se o erro persistir, reduza para `512`. Se o `echo` retornar `Invalid argument`, o valor está acima de `max_hw_sectors_kb`; use um valor menor ou igual.
 
-> **Atenção:** o `echo` **não é global**. Ele vale apenas para os dispositivos NVMe que existem naquele momento. Um novo subsistema, um novo namespace, uma reconexão ou um reboot criam dispositivos novos com o valor padrão (32768 KB), e o problema volta. Para valer para tudo, use o script e a regra do udev da seção 5.2.
+> ⚠️ **Atenção:** o `echo` **não é global**. Ele vale apenas para os dispositivos NVMe que existem naquele momento. Um novo subsistema, um novo namespace, uma reconexão ou um reboot criam dispositivos novos com o valor padrão (32768 KB), e o problema volta. Para valer para tudo, use o script e a regra do udev da seção 5.2.
 
-### 5.2. Tornar persistente (script + regra do udev)
+### 💾 5.2. Tornar persistente (script + regra do udev)
 
-> **Por que um script além da regra:** só a regra do udev limitou os dispositivos principais (`nvmeXnY`), mas **não** os dispositivos de caminho ocultos do multipath (`nvmeXcYnZ`), que continuaram em 32768 KB. A regra abaixo chama também um script que percorre todos os dispositivos NVMe, e essa combinação foi a que funcionou nos testes (seção 5.4).
+> ℹ️ **Por que um script além da regra:** só a regra do udev limitou os dispositivos principais (`nvmeXnY`), mas **não** os dispositivos de caminho ocultos do multipath (`nvmeXcYnZ`), que continuaram em 32768 KB. A regra abaixo chama também um script que percorre todos os dispositivos NVMe, e essa combinação foi a que funcionou nos testes (seção 5.4).
 
 Crie o script:
 
@@ -190,7 +215,7 @@ grep . /sys/block/nvme*/queue/max_sectors_kb
 
 **Todas** as linhas devem mostrar `1024`, inclusive as `nvmeXcYnZ`.
 
-### 5.3. Se você usa o plugin do TrueNAS para Proxmox
+### 🔌 5.3. Se você usa o plugin do TrueNAS para Proxmox
 
 O plugin tem uma opção equivalente na definição do storage:
 
@@ -198,7 +223,7 @@ O plugin tem uma opção equivalente na definição do storage:
 tn_nvme_max_io_kb 1024
 ```
 
-### 5.4. Resultado do teste
+### ✅ 5.4. Resultado do teste
 
 Com o limite aplicado a todos os dispositivos NVMe (principais e de caminho), pelo script + regra do udev:
 
@@ -218,9 +243,37 @@ Resumo do que foi comprovado:
 
 Ainda não testado: storages de outros fabricantes, TrueNAS CORE e clusters com vários nós Proxmox.
 
+### 🎯 5.5. Qual valor usar?
+
+O MDTS é anunciado pelo **alvo** (kernel do TrueNAS) e hoje não há opção para alterá-lo no TrueNAS. O que você controla é o `max_sectors_kb` no Proxmox, que faz o papel de teto.
+
+- **Recomendado: 1024 KB (1 MiB).** Foi o valor que funcionou em todos os testes e é o mesmo do plugin do TrueNAS (`tn_nvme_max_io_kb 1024`).
+- **Conta do MDTS:** vale 2^n × 4 KiB. Então `mdts: 8` equivale a 1 MiB e `mdts: 9` a 2 MiB. O patch proposto no kernel usa 2 MiB como padrão.
+- **Máximo seguro:** não há número publicado. 32768 KB (padrão) falha; 1024 KB funciona. 2048 KB provavelmente funciona, mas **não foi testado aqui**.
+- **Desempenho:** a perda é pequena. Requisições maiores que 1 MiB trazem ganho marginal, e 1 MiB já satura links de 10/25 GbE. Reduza para 512 só se o erro voltar.
+
+Para descobrir o limite do seu ambiente, em um volume de teste vazio, rode `dd ... bs=2M oflag=direct` (e `bs=4M`) com `max_sectors_kb` em 2048 e 4096, e observe `sudo dmesg -T | grep nvmet` no TrueNAS. Se não aparecer `failed to map data`, aquele valor passou. Mesmo assim, em produção prefira 1024.
+
+### 📈 5.6. Desempenho: o gargalo é a rede, não o NVMe
+
+No ambiente de teste (NVMe M.2 em pool ZFS, rede de 1 GbE), um `fio` local no TrueNAS (escrita sequencial, bloco de 1M, 1 job) deu **417 MiB/s (438 MB/s)**. Um link de 1 GbE entrega no máximo cerca de 117 MB/s, então o pool escreve mais de 3 vezes mais rápido do que a rede consegue enviar. Um pico de ~931 Mb/s no monitor de rede do TrueNAS é o link saturado, não o limite do disco.
+
+```bash
+# Crie um dataset só para o teste (nunca teste nos zvols em uso)
+sudo zfs create POOL/teste-fio && cd /mnt/POOL/teste-fio
+sudo fio --name=seq-write --rw=write --bs=1M --size=4G --numjobs=1 \
+  --ioengine=libaio --iodepth=16 --direct=1 --runtime=30 --time_based --group_reporting
+zpool iostat -v POOL 1     # em outro terminal
+cd / && sudo zfs destroy POOL/teste-fio
+```
+
+Com 1 job, o `fio` ficou ~86% do tempo de CPU no kernel, então o valor local pode ser limite de CPU e não do NVMe. Para a rede, valide com `iperf3` entre Proxmox e TrueNAS (esperado ~940 Mbit/s em 1 GbE). Para ir além disso, use 10 GbE ou mais de uma NIC em agregação.
+
 ---
 
-## 6. Cuidados
+<a id="s6"></a>
+
+## ⚠️ 6. Cuidados
 
 - **Multipath nativo do NVMe:** no host testado, a regra do udev limitou os dispositivos principais (`nvme0n1`, `nvme1n1`), mas os dispositivos de caminho ocultos (`nvme0c0n1`, `nvme1c1n1`) continuaram em 32768 KB até serem ajustados manualmente. Requisições grandes continuam chegando ao alvo por esses caminhos. Por isso o script da seção 5.2 percorre `/sys/block/nvme*`. Sempre confirme com o `grep` que **todas** as linhas, inclusive as `c`, mostram `1024`.
 - **Por que o script roda no evento do dispositivo principal:** a hipótese é que os dispositivos de caminho ocultos não passam pela regra de atributo do udev (não confirmado). Na prática, o script disparado quando o dispositivo principal aparece ajusta todos de uma vez, e foi isso que funcionou.
@@ -232,7 +285,9 @@ Ainda não testado: storages de outros fabricantes, TrueNAS CORE e clusters com 
 
 ---
 
-## 7. Existe correção definitiva?
+<a id="s7"></a>
+
+## 🩹 7. Existe correção definitiva?
 
 No momento do teste, **não encontrei uma versão do TrueNAS que corrija isso**. O kernel `6.18.52` do RC.1 ainda anuncia `mdts: 0`.
 
@@ -243,7 +298,7 @@ Há patches em discussão na lista do kernel (linux-nvme), todos de 2026:
 
 Não consegui confirmar se foram aceitos no kernel principal nem se o TrueNAS já os incorporou.
 
-### Como saber quando foi corrigido
+### 🔔 Como saber quando foi corrigido
 
 Depois de cada atualização do TrueNAS, no Proxmox:
 
@@ -261,13 +316,17 @@ reboot
 
 ---
 
-## 8. Observação sobre o uso em produção
+<a id="s8"></a>
+
+## 🏭 8. Observação sobre o uso em produção
 
 Neste teste o TrueNAS estava em uma versão **release candidate**. Se o storage guarda dados que importam, mantenha o iSCSI em uso até o NVMe/TCP ficar estável na sua versão.
 
 ---
 
-## 9. Referências
+<a id="s9"></a>
+
+## 📚 9. Referências
 
 - Limitações conhecidas do plugin TrueNAS para Proxmox (descrição da causa): https://github.com/truenas/truenas-proxmox-plugin/blob/main/wiki/Known-Limitations.md
 - Issue com os mesmos sintomas e a regra do udev: https://github.com/truenas/truenas-proxmox-plugin/issues/45
